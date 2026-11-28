@@ -12,7 +12,6 @@ ir_service = activity.getSystemService(Context.CONSUMER_IR_SERVICE)
 
 IR_FREQUENCY = 38000
 
-# أشهر عناوين وأوامر زر التشغيل لأجهزة الاستقبال (GX / Sunplus / Ali / Geant / Starsat)
 RAW_CODES = [
     (0x00, 0x12), (0x00, 0x00), (0x00, 0x48), (0x00, 0x0A), (0x00, 0x1F),
     (0x01, 0x48), (0x01, 0x12), (0x01, 0x00), (0x01, 0x80), (0x01, 0x1B),
@@ -25,12 +24,9 @@ RAW_CODES = [
 ]
 
 def build_nec_pattern(addr, cmd, lsb_first=True):
-    """
-    توليد إشارة NEC صحيحة مع نبضة البداية [9000, 4500]
-    """
-    pattern = [9000, 4500]  # نبضة البداية الأساسية التي بدونها لا يعمل الريموت
+    # نبضة البداية القياسية لبروتوكول NEC (9000 ميكروثانية تشغيل + 4500 إيقاف)
+    pattern = [9000, 4500]
     
-    # تكوين الـ 4 بايتات القياسية لبروتوكول NEC (العنوان، معكوس العنوان، الأمر، معكوس الأمر)
     bytes_list = [addr, (~addr) & 0xFF, cmd, (~cmd) & 0xFF]
     
     for b in bytes_list:
@@ -40,15 +36,10 @@ def build_nec_pattern(addr, cmd, lsb_first=True):
             pattern.append(560)
             pattern.append(1690 if bit == 1 else 560)
             
-    pattern.append(560)  # نبضة النهاية
+    pattern.append(560)
     return pattern
 
-# توليد قائمة الفحص الكاملة (LSB ثم MSB)
-SCAN_LIST = []
-for a, c in RAW_CODES:
-    SCAN_LIST.append((a, c, True))   # NEC قياسي (LSB)
-for a, c in RAW_CODES:
-    SCAN_LIST.append((a, c, False))  # NEC معكوس (MSB)
+SCAN_LIST = [(a, c, True) for a, c in RAW_CODES] + [(a, c, False) for a, c in RAW_CODES]
 
 class IRScannerApp(App):
     def build(self):
@@ -58,29 +49,17 @@ class IRScannerApp(App):
 
         layout = BoxLayout(orientation='vertical', padding=25, spacing=20)
 
-        has_ir = ir_service and ir_service.hasIrEmitter()
-        status_text = "IR Ready (Fixed Header)! Point at Cristor TH500" if has_ir else "Error: No IR Emitter"
+        has_ir = bool(ir_service and ir_service.hasIrEmitter())
+        status_text = "IR Emitter Detected! Ready." if has_ir else "ERROR: No IR Emitter found!"
 
-        self.status_label = Label(
-            text=status_text,
-            font_size='18sp',
-            halign='center'
-        )
+        self.status_label = Label(text=status_text, font_size='18sp', halign='center')
         layout.add_widget(self.status_label)
 
-        self.btn_scan = Button(
-            text="Start Auto-Scan (80 Codes)",
-            font_size='20sp',
-            background_color=(0.1, 0.6, 0.2, 1)
-        )
+        self.btn_scan = Button(text="Start Auto-Scan", font_size='20sp', background_color=(0.1, 0.6, 0.2, 1))
         self.btn_scan.bind(on_press=self.toggle_scan)
         layout.add_widget(self.btn_scan)
 
-        self.btn_test = Button(
-            text="Test Saved POWER Code",
-            font_size='20sp',
-            disabled=True
-        )
+        self.btn_test = Button(text="Test Saved POWER Code", font_size='20sp', disabled=True)
         self.btn_test.bind(on_press=self.test_saved_code)
         layout.add_widget(self.btn_test)
 
@@ -94,7 +73,7 @@ class IRScannerApp(App):
         if not self.scanning:
             self.scanning = True
             self.index = 0
-            self.btn_scan.text = "STOP & SAVE (Press when TV reacts!)"
+            self.btn_scan.text = "STOP & SAVE"
             self.btn_scan.background_color = (0.8, 0.1, 0.1, 1)
             self.event = Clock.schedule_interval(self.send_next_code, 1.2)
         else:
@@ -102,20 +81,23 @@ class IRScannerApp(App):
 
     def send_next_code(self, dt):
         if self.index >= len(SCAN_LIST):
-            self.status_label.text = "Scan finished. No match found."
+            self.status_label.text = "Scan finished."
             self.stop_scan()
             return
 
         addr, cmd, lsb = SCAN_LIST[self.index]
         self.found_code = (addr, cmd, lsb)
         mode_str = "LSB" if lsb else "MSB"
-        self.status_label.text = (
-            f"Testing ({self.index + 1}/{len(SCAN_LIST)}) [{mode_str}]\n"
-            f"Addr: {hex(addr)} | Cmd: {hex(cmd)}"
-        )
+        self.status_label.text = f"Sending ({self.index + 1}/{len(SCAN_LIST)}) [{mode_str}]\nAddr: {hex(addr)} | Cmd: {hex(cmd)}"
 
-        pattern = build_nec_pattern(addr, cmd, lsb)
-        ir_service.transmit(IR_FREQUENCY, pattern)
+        try:
+            pattern = build_nec_pattern(addr, cmd, lsb)
+            ir_service.transmit(IR_FREQUENCY, pattern)
+        except Exception as e:
+            self.status_label.text = f"Transmit Error:\n{str(e)}"
+            self.stop_scan()
+            return
+
         self.index += 1
 
     def stop_scan(self):
@@ -126,8 +108,7 @@ class IRScannerApp(App):
         self.btn_scan.background_color = (0.1, 0.6, 0.2, 1)
         if self.found_code:
             addr, cmd, lsb = self.found_code
-            mode_str = "LSB" if lsb else "MSB"
-            self.status_label.text = f"Saved [{mode_str}]:\nAddr: {hex(addr)} | Cmd: {hex(cmd)}"
+            self.status_label.text = f"Saved:\nAddr: {hex(addr)} | Cmd: {hex(cmd)} (LSB={lsb})"
             self.btn_test.disabled = False
 
     def test_saved_code(self, instance):
